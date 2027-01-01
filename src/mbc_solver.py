@@ -234,7 +234,7 @@ def _run_annealing_pass(P_curr, init_blocks, max_iter, tol, fft_threshold, enabl
 
 def mbc_solve_hpc(
     P_coeffs,
-    max_iter: int = 2500,
+    max_iter: int = 3000,
     tol: float = 1e-13,
     fft_threshold: int = 8,
     enable_deflation: bool = True,
@@ -255,20 +255,11 @@ def mbc_solve_hpc(
     c_lib = get_mbc_c_core() if use_c_core else None
     backend = "C99-OpenMP" if c_lib is not None else "NumPy-EFT"
 
-    candidates = []
-    total_iters = 0
-    for seed_shift in (0.0, 0.73, 1.91):
-        init_blocks = newton_polygon_initial_blocks(P_curr, seed_shift=seed_shift)
-        blocks, iters = _run_annealing_pass(
-            P_curr, init_blocks, max_iter, tol, fft_threshold, enable_deflation, c_lib
-        )
-        total_iters += iters
-        scaled_blocks = blocks.copy()
-        scaled_blocks[:, 0] *= rho
-        scaled_blocks[:, 1] *= rho ** 2
-        back_err = float(np.linalg.norm(P_orig - poly_mul_all_direct(scaled_blocks)) / np.linalg.norm(P_orig))
-        best_err, best_blocks = min(candidates, key=lambda item: item[0])
-        return best_blocks, best_err, total_iters, is_odd, backend
-
-        candidates.append((back_err, scaled_blocks))
-
+    init_blocks = newton_polygon_initial_blocks(P_curr, seed_shift=0.37)
+    blocks, total_iters = _run_annealing_pass(
+        P_curr, init_blocks, max_iter, tol, fft_threshold, enable_deflation, c_lib
+    )
+    blocks[:, 0] *= rho
+    blocks[:, 1] *= rho ** 2
+    back_err = float(np.linalg.norm(P_orig - poly_mul_all_direct(blocks)) / np.linalg.norm(P_orig))
+    return blocks, back_err, total_iters, is_odd, backend
