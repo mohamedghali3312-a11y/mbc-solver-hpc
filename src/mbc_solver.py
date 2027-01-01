@@ -255,10 +255,8 @@ def mbc_solve_hpc(
     c_lib = get_mbc_c_core() if use_c_core else None
     backend = "C99-OpenMP" if c_lib is not None else "NumPy-EFT"
 
-    best_blocks = None
-    best_err = np.inf
+    candidates = []
     total_iters = 0
-
     for seed_shift in (0.0, 0.73, 1.91):
         init_blocks = newton_polygon_initial_blocks(P_curr, seed_shift=seed_shift)
         blocks, iters = _run_annealing_pass(
@@ -268,5 +266,6 @@ def mbc_solve_hpc(
         scaled_blocks = blocks.copy()
         scaled_blocks[:, 0] *= rho
         scaled_blocks[:, 1] *= rho ** 2
-        back_err = np.linalg.norm(P_orig - poly_mul_all_direct(scaled_blocks)) / np.linalg.norm(P_orig)
-        if back_err < best_err:
+        back_err = float(np.linalg.norm(P_orig - poly_mul_all_direct(scaled_blocks)) / np.linalg.norm(P_orig))
+        candidates.append((back_err, scaled_blocks))
+
