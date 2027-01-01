@@ -1,5 +1,5 @@
 import numpy as np
-from mbc_c_bridge import get_mbc_c_core, compute_deltas_c99
+from mbc_c_bridge import get_mbc_c_core
 
 _SPLIT = 134217729.0
 
@@ -48,47 +48,6 @@ def poly_mul_all_direct(blocks) -> np.ndarray:
         res = np.convolve(res, [1.0, S, P])
     return res
 
-def poly_div_quad_exact(poly: np.ndarray, S: float, P: float) -> np.ndarray:
-    n = len(poly) - 1
-    q = np.zeros(n - 1)
-    rem = poly.copy()
-    for i in range(n - 1):
-        c = rem[i]
-        q[i] = c
-        rem[i + 1] -= S * c
-        rem[i + 2] -= P * c
-    return q
-
-def poly_mul_fft(p1: np.ndarray, p2: np.ndarray) -> np.ndarray:
-    len1, len2 = len(p1), len(p2)
-    if len1 + len2 < 64:
-        return np.convolve(p1, p2)
-    n_out = len1 + len2 - 1
-    n_fft = 1 << (n_out - 1).bit_length()
-    return np.fft.irfft(np.fft.rfft(p1, n=n_fft) * np.fft.rfft(p2, n=n_fft), n=n_fft)[:n_out]
-
-def compute_all_Qj_fast(blocks: np.ndarray) -> tuple[np.ndarray, list[np.ndarray]]:
-    levels = [[np.array([1.0, S, P]) for S, P in blocks]]
-    while len(levels[-1]) > 1:
-        curr = levels[-1]
-        levels.append([
-            poly_mul_fft(curr[i], curr[i + 1]) if i + 1 < len(curr) else curr[i]
-            for i in range(0, len(curr), 2)
-        ])
-    P_prod = levels[-1][0]
-    ext = [np.array([1.0])]
-    for lvl_idx in range(len(levels) - 2, -1, -1):
-        curr = levels[lvl_idx]
-        nxt_ext = []
-        for i, p_ext in enumerate(ext):
-            if 2 * i + 1 < len(curr):
-                nxt_ext.append(poly_mul_fft(p_ext, curr[2 * i + 1]))
-                nxt_ext.append(poly_mul_fft(p_ext, curr[2 * i]))
-            else:
-                nxt_ext.append(p_ext)
-        ext = nxt_ext
-    return P_prod, ext
-
 def compute_optimal_scale(P_unitaire: np.ndarray) -> float:
     n = len(P_unitaire) - 1
     ratios = [abs(P_unitaire[k]) ** (1.0 / k) for k in range(1, n + 1) if abs(P_unitaire[k]) > 1e-30]
@@ -127,102 +86,29 @@ def newton_polygon_initial_blocks(P_unitaire: np.ndarray) -> np.ndarray:
     blocks = np.zeros((m, 2))
     for j in range(m):
         r_avg = np.sqrt(radii[2 * j] * radii[2 * j + 1])
-        r_j = r_avg * (0.85 + 0.30 * (j + 1) / m)
-        theta_j = np.pi * (j + 0.31) / m + 0.17
+        r_j = r_avg * (0.9 + 0.2 * (j + 0.5) / m)
+        theta_j = np.pi * (j + 0.37) / m + 0.19
         blocks[j, 0] = -2.0 * r_j * np.cos(theta_j)
         blocks[j, 1] = r_j ** 2
     return blocks
 
-def _solve_block_step_py(j, blocks, E, Qj, mu_t, rel_err):
-    Sj, Pj = blocks[j]
-    mod_fn = poly_mod_quad_eft if rel_err <= 1e-7 else poly_mod_quad_fast
-    Rj = mod_fn(E, Sj, Pj)
-    Jj = np.column_stack([mod_fn(np.append(Qj, 0.0), Sj, Pj), mod_fn(Qj, Sj, Pj)])
-    A_star = Jj.T @ Jj + max(mu_t, 1e-16) * np.eye(2)
-    rhs = Jj.T @ Rj
-    delta, _, _, _ = np.linalg.lstsq(A_star, rhs, rcond=None)
-    norm_d = np.linalg.norm(delta)
-    if norm_d > 4.0:
-        delta *= (4.0 / norm_d)
-    return delta
-
-def _run_annealing_pass(P_curr, init_blocks, max_iter, tol, fft_threshold, enable_deflation, c_lib):
-    active = init_blocks.copy()
-    locked = []
+def _global_jacobian_and_residual(P_curr: np.ndarray, blocks: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    m = len(blocks)
     n = len(P_curr) - 1
-    use_fft = (n >= fft_threshold) and (c_lib is not None)
-
-    for t in range(max_iter):
-        m_act = len(active)
-        if m_act == 0:
-            break
-        norm_P = np.linalg.norm(P_curr)
-        P_prod, all_Qj = compute_all_Qj_fast(active) if use_fft else (poly_mul_all_direct(active), None)
-        E = P_curr - P_prod
-        norm_E = np.linalg.norm(E)
-        rel_err = norm_E / norm_P
-        if rel_err < tol:
-            break
-        if use_fft and rel_err < 1e-5:
-            use_fft = False
-
-        mu_t = min(1e-2, 0.01 * (rel_err ** 2)) + 1e-16
-
-        if use_fft:
-            deltas = compute_deltas_c99(c_lib, active, E, all_Qj, 0.0, 1e-6, mu_t, rel_err)
-            step = 1.0
-            accepted = False
-            for _ in range(16):
-                cand = active + step * deltas
-                cand_prod, _ = compute_all_Qj_fast(cand)
-                cand_err = np.linalg.norm(P_curr - cand_prod)
-                if np.isfinite(cand_err) and cand_err < norm_E:
-                    active = cand
-                    accepted = True
-                    break
-                step *= 0.5
-            if not accepted:
-                use_fft = False
-        else:
-            improved_any = False
-            for j in range(m_act):
-                Qj = poly_mul_all_direct([active[k] for k in range(m_act) if k != j])
-                delta = _solve_block_step_py(j, active, E, Qj, mu_t, rel_err)
-                norm_Ec = np.linalg.norm(E)
-                best_step = 0.0
-                best_err = norm_Ec
-                for step in (3.0, 2.0, 1.5, 1.0, 0.5, 0.25, 0.125, 0.0625, 0.03125, 0.015625, 0.0078125, 0.001953125):
-                    cand_p = np.convolve(Qj, [1.0, active[j, 0] + step * delta[0], active[j, 1] + step * delta[1]])
-                    cand_err = np.linalg.norm(P_curr - cand_p)
-                    if np.isfinite(cand_err) and cand_err < best_err:
-                        best_err = cand_err
-                        best_step = step
-                if best_step > 0.0:
-                    active[j] += best_step * delta
-                    E = P_curr - poly_mul_all_direct(active)
-                    improved_any = True
-            if not improved_any and rel_err < 1e-11:
-                break
-
-        if enable_deflation and rel_err < 1e-6 and m_act > 1:
-            keep = []
-            for j in range(m_act):
-                Sj, Pj = active[j]
-                r_loc = np.linalg.norm(poly_mod_quad_fast(P_curr, Sj, Pj)) / norm_P
-                d_min = min(np.linalg.norm(active[j] - active[k]) for k in range(m_act) if k != j)
-                if r_loc < 1e-14 and d_min > 1e-2 and len(P_curr) - 1 >= 4:
-                    locked.append(active[j].copy())
-                    P_curr = poly_div_quad_exact(P_curr, Sj, Pj)
-                else:
-                    keep.append(active[j])
-            active = np.array(keep) if len(keep) > 0 else np.empty((0, 2))
-
-    blocks = np.vstack([locked, active]) if len(locked) > 0 else active
-    return blocks, t + 1
+    P_prod = poly_mul_all_direct(blocks)
+    res = P_curr[1:] - P_prod[1:]
+    J = np.zeros((n, 2 * m), dtype=np.float64)
+    for j in range(m):
+        Qj = poly_mul_all_direct([blocks[k] for k in range(m) if k != j])
+        # d(Qj * (x^2 + Sj*x + Pj))/dSj = x * Qj (aligné sur les degrés n-1..0)
+        J[:-1, 2 * j] = Qj
+        # d(Qj * (x^2 + Sj*x + Pj))/dPj = Qj
+        J[1:, 2 * j + 1] = Qj
+    return J, res
 
 def mbc_solve_hpc(
     P_coeffs,
-    max_iter: int = 3500,
+    max_iter: int = 800,
     tol: float = 1e-13,
     fft_threshold: int = 16,
     enable_deflation: bool = True,
@@ -243,11 +129,39 @@ def mbc_solve_hpc(
     c_lib = get_mbc_c_core() if use_c_core else None
     backend = "C99-OpenMP" if c_lib is not None else "NumPy-EFT"
 
-    init_blocks = newton_polygon_initial_blocks(P_curr)
-    blocks, total_iters = _run_annealing_pass(
-        P_curr, init_blocks, max_iter, tol, fft_threshold, enable_deflation, c_lib
-    )
+    blocks = newton_polygon_initial_blocks(P_curr)
+    norm_P = np.linalg.norm(P_curr)
+    lam = 1e-6
+
+    for t in range(max_iter):
+        J, res = _global_jacobian_and_residual(P_curr, blocks)
+        norm_E = np.linalg.norm(res)
+        rel_err = norm_E / norm_P
+        if rel_err < tol:
+            break
+
+        # Système Levenberg-Marquardt global sur R^(2m)
+        m2 = J.shape[1]
+        A = J.T @ J + lam * np.eye(m2)
+        g = J.T @ res
+        delta, _, _, _ = np.linalg.lstsq(A, g, rcond=None)
+        delta_blocks = delta.reshape((-1, 2))
+
+        accepted = False
+        for step in (1.0, 0.5, 0.25, 0.125, 0.0625, 0.015625):
+            cand = blocks + step * delta_blocks
+            cand_err = np.linalg.norm(P_curr[1:] - poly_mul_all_direct(cand)[1:])
+            if np.isfinite(cand_err) and cand_err < norm_E:
+                blocks = cand
+                lam = max(lam * 0.3, 1e-16)
+                accepted = True
+                break
+        if not accepted:
+            lam = min(lam * 5.0, 1e4)
+            if lam >= 1e4 and rel_err < 1e-11:
+                break
+
     blocks[:, 0] *= rho
     blocks[:, 1] *= rho ** 2
     back_err = float(np.linalg.norm(P_orig - poly_mul_all_direct(blocks)) / np.linalg.norm(P_orig))
-    return blocks, back_err, total_iters, is_odd, backend
+    return blocks, back_err, t + 1, is_odd, backend
