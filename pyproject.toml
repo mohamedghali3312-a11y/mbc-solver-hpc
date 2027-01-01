@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mbc-solver-hpc"
+version = "1.0.0"
+description = "High-Performance C99/OpenMP & 106-Bit Compensated Real Quadratic Polynomial Factorization"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [
+    {name = "Mohamed Ghali"}
+]
+requires-python = ">=3.9"
+dependencies = [
+    "numpy>=1.24.0"
+]
+keywords = ["polynomial-factorization", "numerical-analysis", "c99", "openmp", "dsp", "second-order-sections"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: C",
+    "Topic :: Scientific/Engineering :: Mathematics",
+]
+
+[project.urls]
+Homepage = "https://github.com"
+Repository = "https://github.com"
