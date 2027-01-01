@@ -268,3 +268,5 @@ def mbc_solve_hpc(
         scaled_blocks = blocks.copy()
         scaled_blocks[:, 0] *= rho
         scaled_blocks[:, 1] *= rho ** 2
+        back_err = np.linalg.norm(P_orig - poly_mul_all_direct(scaled_blocks)) / np.linalg.norm(P_orig)
+        if back_err < best_err:
