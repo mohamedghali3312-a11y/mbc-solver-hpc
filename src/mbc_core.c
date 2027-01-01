@@ -101,7 +101,7 @@ MBC_EXPORT void mbc_compute_all_deltas_omp(
         double xq_r0 = -Pj * q_r1;
 
         double det_J = xq_r1 * q_r0 - q_r1 * xq_r0;
-        double gamma_j = (alpha / (1e-4 + fabs(det_J))) * tanh(rel_err * rel_err);
+        double gamma_j = (alpha / (1e-2 + fabs(det_J))) * fmin(1.0, rel_err * rel_err);
 
         double g0 = 0.0, g1 = 0.0;
         double h00 = 0.0, h01 = 0.0, h11 = 0.0;
@@ -142,15 +142,29 @@ MBC_EXPORT void mbc_compute_all_deltas_omp(
             }
         }
 
-        double a00 = xq_r1 * xq_r1 + xq_r0 * xq_r0 + gamma_j * hp00 + mu_t;
+        double reg = fmax(mu_t, 1e-12);
+        double a00 = xq_r1 * xq_r1 + xq_r0 * xq_r0 + gamma_j * hp00 + reg;
         double a01 = xq_r1 * q_r1 + xq_r0 * q_r0 + gamma_j * hp01;
-        double a11 = q_r1 * q_r1 + q_r0 * q_r0 + gamma_j * hp11 + mu_t;
+        double a11 = q_r1 * q_r1 + q_r0 * q_r0 + gamma_j * hp11 + reg;
 
         double rhs0 = (xq_r1 * rj_1 + xq_r0 * rj_0) - gamma_j * g0;
         double rhs1 = (q_r1 * rj_1 + q_r0 * rj_0) - gamma_j * g1;
 
         double det_A = a00 * a11 - a01 * a01;
-        out_deltas[2 * j]     = (a11 * rhs0 - a01 * rhs1) / det_A;
-        out_deltas[2 * j + 1] = (a00 * rhs1 - a01 * rhs0) / det_A;
+        if (!isfinite(det_A) || fabs(det_A) < 1e-28) {
+            out_deltas[2 * j] = 0.0;
+            out_deltas[2 * j + 1] = 0.0;
+        } else {
+            double dS = (a11 * rhs0 - a01 * rhs1) / det_A;
+            double dP = (a00 * rhs1 - a01 * rhs0) / det_A;
+            /* Limitation de pas pour éviter toute explosion numérique */
+            double norm_d = hypot(dS, dP);
+            if (norm_d > 2.0) {
+                dS *= (2.0 / norm_d);
+                dP *= (2.0 / norm_d);
+            }
+            out_deltas[2 * j]     = isfinite(dS) ? dS : 0.0;
+            out_deltas[2 * j + 1] = isfinite(dP) ? dP : 0.0;
+        }
     }
 }
