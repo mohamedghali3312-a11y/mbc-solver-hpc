@@ -100,15 +100,13 @@ def _global_jacobian_and_residual(P_curr: np.ndarray, blocks: np.ndarray) -> tup
     J = np.zeros((n, 2 * m), dtype=np.float64)
     for j in range(m):
         Qj = poly_mul_all_direct([blocks[k] for k in range(m) if k != j])
-        # d(Qj * (x^2 + Sj*x + Pj))/dSj = x * Qj (aligné sur les degrés n-1..0)
         J[:-1, 2 * j] = Qj
-        # d(Qj * (x^2 + Sj*x + Pj))/dPj = Qj
         J[1:, 2 * j + 1] = Qj
     return J, res
 
 def mbc_solve_hpc(
     P_coeffs,
-    max_iter: int = 800,
+    max_iter: int = 2500,
     tol: float = 1e-13,
     fft_threshold: int = 16,
     enable_deflation: bool = True,
@@ -131,7 +129,7 @@ def mbc_solve_hpc(
 
     blocks = newton_polygon_initial_blocks(P_curr)
     norm_P = np.linalg.norm(P_curr)
-    lam = 1e-6
+    lam = 1e-8
 
     for t in range(max_iter):
         J, res = _global_jacobian_and_residual(P_curr, blocks)
@@ -140,26 +138,23 @@ def mbc_solve_hpc(
         if rel_err < tol:
             break
 
-        # Système Levenberg-Marquardt global sur R^(2m)
         m2 = J.shape[1]
         A = J.T @ J + lam * np.eye(m2)
         g = J.T @ res
-        delta, _, _, _ = np.linalg.lstsq(A, g, rcond=None)
+        delta, _, _, _ = np.linalg.lstsq(A, g, rcond=1e-18)
         delta_blocks = delta.reshape((-1, 2))
 
         accepted = False
-        for step in (1.0, 0.5, 0.25, 0.125, 0.0625, 0.015625):
+        for step in (1.0, 0.5, 0.25, 0.125, 0.0625, 0.015625, 0.00390625, 0.0009765625):
             cand = blocks + step * delta_blocks
             cand_err = np.linalg.norm(P_curr[1:] - poly_mul_all_direct(cand)[1:])
             if np.isfinite(cand_err) and cand_err < norm_E:
                 blocks = cand
-                lam = max(lam * 0.3, 1e-16)
+                lam = max(lam * 0.25, 1e-18)
                 accepted = True
                 break
         if not accepted:
-            lam = min(lam * 5.0, 1e4)
-            if lam >= 1e4 and rel_err < 1e-11:
-                break
+            lam = lam * 4.0 if lam < 1e2 else 1e-14
 
     blocks[:, 0] *= rho
     blocks[:, 1] *= rho ** 2
