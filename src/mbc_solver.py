@@ -139,9 +139,9 @@ def mbc_solve_hpc(
             break
 
         m2 = J.shape[1]
-        A = J.T @ J + lam * np.eye(m2)
-        g = J.T @ res
-        delta, _, _, _ = np.linalg.lstsq(A, g, rcond=1e-18)
+        J_aug = np.vstack([J, np.sqrt(lam) * np.eye(m2)])
+        r_aug = np.concatenate([res, np.zeros(m2)])
+        delta, _, _, _ = np.linalg.lstsq(J_aug, r_aug, rcond=1e-18)
         delta_blocks = delta.reshape((-1, 2))
 
         accepted = False
