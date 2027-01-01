@@ -86,8 +86,8 @@ def newton_polygon_initial_blocks(P_unitaire: np.ndarray) -> np.ndarray:
     blocks = np.zeros((m, 2))
     for j in range(m):
         r_avg = np.sqrt(radii[2 * j] * radii[2 * j + 1])
-        r_j = r_avg * (0.9 + 0.2 * (j + 0.5) / m)
-        theta_j = np.pi * (j + 0.37) / m + 0.19
+        r_j = r_avg * (0.95 + 0.10 * (j + 0.5) / m)
+        theta_j = np.pi * (j + 0.5) / m
         blocks[j, 0] = -2.0 * r_j * np.cos(theta_j)
         blocks[j, 1] = r_j ** 2
     return blocks
