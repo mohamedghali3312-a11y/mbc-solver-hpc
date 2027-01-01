@@ -127,8 +127,8 @@ def newton_polygon_initial_blocks(P_unitaire: np.ndarray, seed_shift: float = 0.
     blocks = np.zeros((m, 2))
     for j in range(m):
         r_avg = np.sqrt(radii[2 * j] * radii[2 * j + 1])
-        r_j = r_avg * (1.0 + 0.12 * np.cos(2.0 * np.pi * j / m + seed_shift))
-        theta_j = np.pi * (j + 0.37) / m + 0.21 + seed_shift
+        r_j = r_avg * (1.0 + 0.08 * np.cos(2.0 * np.pi * j / m + seed_shift))
+        theta_j = np.pi * (j + 0.5) / m + 0.13 / m + seed_shift
         blocks[j, 0] = -2.0 * r_j * np.cos(theta_j)
         blocks[j, 1] = r_j ** 2
     return blocks
@@ -152,14 +152,14 @@ def _solve_block_step_py(j, blocks, E, Qj, alpha, eps_r, mu_t, rel_err):
     mod_fn = poly_mod_quad_eft if rel_err <= 1e-8 else poly_mod_quad_fast
     Rj = mod_fn(E, Sj, Pj)
     Jj = np.column_stack([mod_fn(np.append(Qj, 0.0), Sj, Pj), mod_fn(Qj, Sj, Pj)])
-    gamma_j = (alpha / (1e-2 + abs(np.linalg.det(Jj)))) * min(1.0, rel_err ** 3)
+    gamma_j = (alpha / (1e-4 + abs(np.linalg.det(Jj)))) * np.tanh(rel_err ** 2)
     g_phi, H_pos = repulsion_grad_hess_pos(j, blocks, eps_r)
-    A_star = Jj.T @ Jj + gamma_j * H_pos + max(mu_t, 1e-12) * np.eye(2)
+    A_star = Jj.T @ Jj + gamma_j * H_pos + max(mu_t, 1e-15) * np.eye(2)
     rhs = (Jj.T @ Rj) - gamma_j * g_phi
     delta, _, _, _ = np.linalg.lstsq(A_star, rhs, rcond=None)
     norm_d = np.linalg.norm(delta)
-    if norm_d > 2.0:
-        delta *= (2.0 / norm_d)
+    if norm_d > 3.0:
+        delta *= (3.0 / norm_d)
     return delta
 
 def _run_annealing_pass(P_curr, init_blocks, max_iter, tol, fft_threshold, enable_deflation, c_lib):
@@ -179,12 +179,12 @@ def _run_annealing_pass(P_curr, init_blocks, max_iter, tol, fft_threshold, enabl
         rel_err = norm_E / norm_P
         if rel_err < tol:
             break
-        if use_fft and rel_err < 1e-9:
+        if use_fft and rel_err < 1e-7:
             use_fft = False
 
-        alpha = 0.15 / m_act
-        eps_r = min(1e-2, 0.1 * rel_err) + 1e-5
-        mu_t = min(1e-2, 0.05 * (rel_err ** 2)) + 1e-13
+        alpha = 1.0 / m_act
+        eps_r = min(1e-2, 0.1 * rel_err) + 1e-9
+        mu_t = min(1e-1, 0.1 * (rel_err ** 2)) + 1e-15
 
         if use_fft:
             deltas = compute_deltas_c99(c_lib, active, E, all_Qj, alpha, eps_r, mu_t, rel_err)
@@ -205,18 +205,22 @@ def _run_annealing_pass(P_curr, init_blocks, max_iter, tol, fft_threshold, enabl
             for j in range(m_act):
                 Qj = poly_mul_all_direct([active[k] for k in range(m_act) if k != j])
                 delta = _solve_block_step_py(j, active, E, Qj, alpha, eps_r, mu_t, rel_err)
-                step = 1.0
                 norm_Ec = np.linalg.norm(E)
-                for _ in range(14):
+                best_step = 0.0
+                best_err = norm_Ec
+                for step in (2.5, 1.5, 1.0, 0.5, 0.25, 0.125, 0.0625, 0.03125, 0.015625, 0.0078125):
                     cand_p = np.convolve(Qj, [1.0, active[j, 0] + step * delta[0], active[j, 1] + step * delta[1]])
                     cand_err = np.linalg.norm(P_curr - cand_p)
-                    if np.isfinite(cand_err) and cand_err < norm_Ec:
-                        active[j] += step * delta
-                        E = P_curr - poly_mul_all_direct(active)
-                        break
-                    step *= 0.5
+                    if np.isfinite(cand_err) and cand_err < best_err:
+                        best_err = cand_err
+                        best_step = step
+                        if step >= 1.0:
+                            break
+                if best_step > 0.0:
+                    active[j] += best_step * delta
+                    E = P_curr - poly_mul_all_direct(active)
 
-        if enable_deflation and rel_err < 1e-6 and m_act > 1:
+        if enable_deflation and rel_err < 1e-5 and m_act > 1:
             keep = []
             for j in range(m_act):
                 Sj, Pj = active[j]
@@ -236,7 +240,7 @@ def mbc_solve_hpc(
     P_coeffs,
     max_iter: int = 3000,
     tol: float = 1e-13,
-    fft_threshold: int = 8,
+    fft_threshold: int = 20,
     enable_deflation: bool = True,
     use_c_core: bool = True,
 ):
@@ -255,11 +259,10 @@ def mbc_solve_hpc(
     c_lib = get_mbc_c_core() if use_c_core else None
     backend = "C99-OpenMP" if c_lib is not None else "NumPy-EFT"
 
-    init_blocks = newton_polygon_initial_blocks(P_curr, seed_shift=0.37)
+    init_blocks = newton_polygon_initial_blocks(P_curr, seed_shift=0.0)
     blocks, total_iters = _run_annealing_pass(
         P_curr, init_blocks, max_iter, tol, fft_threshold, enable_deflation, c_lib
     )
     blocks[:, 0] *= rho
     blocks[:, 1] *= rho ** 2
     back_err = float(np.linalg.norm(P_orig - poly_mul_all_direct(blocks)) / np.linalg.norm(P_orig))
-    return blocks, back_err, total_iters, is_odd, backend
