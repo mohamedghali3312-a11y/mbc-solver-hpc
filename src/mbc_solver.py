@@ -266,3 +266,5 @@ def mbc_solve_hpc(
     blocks[:, 0] *= rho
     blocks[:, 1] *= rho ** 2
     back_err = float(np.linalg.norm(P_orig - poly_mul_all_direct(blocks)) / np.linalg.norm(P_orig))
+    return blocks, back_err, total_iters, is_odd, backend
+
